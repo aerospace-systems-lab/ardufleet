@@ -1,0 +1,14 @@
+.vscode
+__pycache__/*
+*.tlog
+*.tlog.raw
+*.parm
+debug.log
+
+__pycache__/
+# ArduFleet flight logs
+logs/
+.venv/
+# mavp2p router: download it yourself (see README)
+mavp2p.exe
+mavp2p

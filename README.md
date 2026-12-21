@@ -1,0 +1,106 @@
+# ArduFleet
+By Kieran Wood <kieran.wood@manchester.ac.uk>, Aerospace Systems Lab, The University of Manchester.
+
+Fly mixed fleets of ArduPilot vehicles from short Python scripts.
+
+> **Warning: use at your own risk.** ArduFleet has only been tested in ArduPilot SITL simulation, not on real vehicles. It can arm motors and fly aircraft. You stay responsible for every vehicle it controls: keep a pilot ready to take over with a transmitter, set up each vehicle's own failsafes, and follow your local flying rules. The software comes with no warranty (see [LICENSE](LICENSE)).
+
+The code is in `ardufleet/`. ArduFleet was called CoDrone until December 2026. It is not an official ArduPilot project.
+
+```python
+def main(fleet):
+    drone, rover = fleet.vehicle(20), fleet.vehicle(30)
+    fleet.arm()                 # check-in: nobody arms until both are ready
+    drone.takeoff(20)
+    rover.goto(52.8165, -4.1240, speed=3, wait=False)
+    drone.follow(rover, alt=20, seconds=60)
+    fleet.rtl()
+```
+
+**On Windows, double-click `ArduFleet.bat`.** It lists the vehicles and missions, asks which mission to fly, then asks you to type FLY. The first time, it makes its own Python environment in `.venv` and installs pymavlink, which needs the internet. Edit the `CONN` line at the top of the bat to change where the router is.
+
+**On Linux or macOS, or from any terminal**, with Python 3.10 or newer (tested on 3.14):
+
+```
+pip install -r requirements.txt
+python -m ardufleet                                   # the same menu as the bat
+python -m ardufleet list                              # who is on the network
+python -m ardufleet fly missions/demo_copter.py 20    # fly a script (asks you to type FLY first)
+python -m ardufleet log logs/<run folder>             # read back what happened
+```
+
+## Connecting to vehicles
+ArduFleet connects to one MAVLink router port (default `tcp:127.0.0.1:16000`; change it with `--conn` or the `ARDUFLEET_CONN` environment variable). It uses system ID 254.
+
+A purpose-built router is planned. Until then, use [mavp2p](https://github.com/bluenviron/mavp2p) (MIT licence):
+
+1. Download the file for your system from the [mavp2p releases page](https://github.com/bluenviron/mavp2p/releases) (tested with v1.3.4) and unpack it. It's a single program; you can put it in this folder.
+2. Start it with the vehicles' links in and a TCP port for ArduFleet out. For vehicles sending telemetry to UDP port 14550 on this computer:
+   ```
+   mavp2p udps:0.0.0.0:14550 tcps:127.0.0.1:16000
+   ```
+   Other links: `serial:COM3:57600` (Windows) or `serial:/dev/ttyUSB0:57600` (Linux) for a radio, `tcpc:192.168.1.10:5760` to connect out to a vehicle. List as many as you need.
+3. Run ArduFleet with its default connection.
+
+Run only one router per set of vehicles. Two routers that both reach the same vehicles forward each other's messages in a loop.
+
+For the [ardupilot-multi-sim](https://github.com/aerospace-systems-lab/ardupilot-multi-sim) simulator, which has its own router, use `--conn tcp:127.0.0.1:14555` and connect Mission Planner to the other port, 14554.
+
+## Commands
+Each one waits until it has finished, or raises an error. Add `wait=False` to carry on at once; you get a task back with `.wait()` and `.done`.
+
+| | copter | plane | vtol | rover | boat | sub |
+|---|---|---|---|---|---|---|
+| `arm()` | props may spin | arms | props may spin | arms | arms | arms, no GPS check |
+| `takeoff(alt)`, once armed | climbs | straight ahead, then circles | climbs | error | error | error |
+| `goto(lat, lon, alt, speed)` | hovers there | circles there | flies like a plane, then hovers there * | stops | stays there | error |
+| `hold()` | GUIDED at the current position | circles ** | as a quad, hovers in GUIDED; as a plane, circles | stops | LOITER | holds its depth |
+| `land()` | lands here | its landing plan, or AUTOLAND | lands vertically here | error | error | surfaces |
+| `rtl()` *** | returns and lands | returns and circles | returns and circles, or lands if `Q_RTL_MODE` says so | returns | returns | surfaces |
+
+\* **Quadplanes need `Q_GUIDED_MODE = 1`** and won't arm through ArduFleet without it. ArduFleet never changes the setting itself. With 0, ArduPilot flies off as a plane when a hovering quadplane is given a GUIDED target, so it can't hold in place.
+
+\** `hold()` during a plane's takeoff climbs straight ahead to 20 m before turning. Above 20 m it turns at once.
+
+\*** `rtl()` only switches the vehicle to its own RTL mode. The vehicle's settings decide the height, route and landing. A plane or quadplane may turn at low height just after takeoff, unless `RTL_CLIMB_MIN` is set on it.
+
+* **`fleet.arm()` is the team check-in.** It waits until every vehicle the script uses is ready (GPS, position, battery, pre-arm checks), then arms them together. If one isn't ready within 90 s, nobody is armed and the error says who and why. If one won't arm, the others are disarmed again. Give it vehicles to check only those.
+* **Arming is always a separate step.** `takeoff()` and `goto()` refuse if the vehicle isn't armed. `arm()` runs the safety checks and doesn't choose a mode, so the sticks may be live. Copters disarm themselves after about 10 s on the ground, so take off promptly.
+* **`takeoff()` always climbs to at least 10 m (copter, VTOL) or 20 m (plane)**, even if you ask for less. To fly lower, `goto()` a lower height next. A `goto()` given during the climb waits for the climb to finish.
+* **Subs are assumed to have no position**, so there's no `goto` or `follow`, and nothing checks their GPS. Not tried on a real sub.
+* Also `disarm()`, `wait_ready()`, `follow(other, alt, seconds, north, east)` and, for a VTOL, `transition('plane')` or `transition('hover')`.
+* `fleet.hold()`, `fleet.land()`, `fleet.rtl()`, `fleet.wait(task, ...)`, `fleet.sleep(s)` and `fleet.set_limits(max_alt=60)`.
+* Read `lat, lon, alt, speed, heading, mode, armed, airborne, battery, errors, last_error, state` and more from a vehicle.
+* Heights are metres above home. `offset(lat, lon, north, east)` gives a point some metres away.
+* `copter.hold('loiter')` uses LOITER instead. LOITER obeys the sticks: with the throttle stick at the bottom the copter descends (17 m in 8 s in SITL), so ArduFleet uses GUIDED instead if it sees a low stick.
+
+## When something goes wrong
+* **Any vehicle error holds every vehicle the script has used**, and raises the error in the script. Further movement is refused until `fleet.clear_faults()`; `hold`, `land`, `rtl` and `disarm` always work. Errors stay in `vehicle.errors`.
+* **The script runs in its own process.** If it raises, exits, hangs past `--timeout`, or crashes Python, or you press Ctrl-C, ArduFleet holds everything and asks what to do next.
+* **`hold`, `land` and `rtl` jump the queue** and repeat 5 times a second until the vehicle's heartbeat shows the new mode.
+* **If a pilot or ground station changes a vehicle's mode**, ArduFleet leaves that vehicle alone, holds the others and tells the script. `vehicle.take_control()` takes it back.
+* **If the link to a vehicle drops for 5 s**, everything is held. ArduFleet keeps sending that vehicle its hold until it gets through, using a fresh position once it hears one.
+* A vehicle already landing or returning is left to finish. A copter that's armed on the ground is disarmed, not held.
+* Disarm is never forced.
+
+## What it can't do
+* **If this computer or the router dies, only the autopilot's own failsafe can help.** ArduFleet warns when a vehicle's failsafe isn't watching it. To fix it, set the vehicle's ground station failsafe on, watching ID 254.
+* There is no general collision avoidance. Only `follow` checks separation. Give vehicles different heights, and different RTL heights.
+* Planes and VTOLs can't `follow` yet.
+
+## Logs
+Each run gets a folder in `logs/` holding `events.jsonl` (every call, send, retry, ACK, confirmation, mode change, vehicle text and error, plus position, attitude, mode, battery and GPS twice a second) and a copy of the script. Add `--all` to `ardufleet log` to see the state lines, or `--id 20` for one vehicle.
+
+## Tests
+```
+python -m unittest tests.test_offline                                   # no vehicles needed, about 90 s
+python -m ardufleet fly tests/sitl/copter.py 2 --conn tcp:127.0.0.1:14555  # needs the simulator
+```
+The tests in `tests/sitl/` assume the [ardupilot-multi-sim](https://github.com/aerospace-systems-lab/ardupilot-multi-sim) simulator, with its parameter files (for example `Q_GUIDED_MODE = 1` and `Q_RTL_MODE = 1` on quadplanes, `RTL_CLIMB_MIN = 20` on planes). Give each test the system IDs of vehicles it can use; IDs start at 2. Run one test per vehicle at a time.
+
+## Licence
+Copyright (c) 2025-2026 Kieran Wood <kieran.wood@manchester.ac.uk> and The University of Manchester (Aerospace Systems Lab).
+
+Free for non-commercial use, such as research, teaching and personal projects, under the [PolyForm Noncommercial License 1.0.0](LICENSE). Universities, public research organisations, charities and government bodies may use it for any purpose. Companies need a separate commercial licence: ask the copyright holders.
+
+ArduFleet uses [pymavlink](https://github.com/ArduPilot/pymavlink) (LGPL 3.0), installed separately by pip.
