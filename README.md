@@ -98,6 +98,9 @@ python -m ardufleet fly tests/sitl/copter.py 2 --conn tcp:127.0.0.1:14555  # nee
 ```
 The tests in `tests/sitl/` assume the [ardupilot-multi-sim](https://github.com/aerospace-systems-lab/ardupilot-multi-sim) simulator, with its parameter files (for example `Q_GUIDED_MODE = 1` and `Q_RTL_MODE = 1` on quadplanes, `RTL_CLIMB_MIN = 20` on planes). Give each test the system IDs of vehicles it can use; IDs start at 2. Run one test per vehicle at a time.
 
+## Citing
+If you use ArduFleet in research, please cite it: see [CITATION.cff](CITATION.cff), or the "Cite this repository" button on GitHub.
+
 ## Licence
 Copyright (c) 2025-2026 Kieran Wood <kieran.wood@manchester.ac.uk> and The University of Manchester (Aerospace Systems Lab).
 

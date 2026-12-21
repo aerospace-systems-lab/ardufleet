@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use ArduFleet in your research, please cite it as below."
+type: software
+title: "ArduFleet: fly mixed fleets of ArduPilot vehicles from short Python scripts"
+authors:
+  - family-names: Wood
+    given-names: Kieran
+    email: kieran.wood@manchester.ac.uk
+    affiliation: "Aerospace Systems Lab, The University of Manchester"
+repository-code: "https://github.com/aerospace-systems-lab/ardufleet"
+license: PolyForm-Noncommercial-1.0.0
+date-released: 2026-12-21
+keywords:
+  - ArduPilot
+  - MAVLink
+  - drones
+  - multi-vehicle
+  - fleet
+  - UAV
+  - robotics
