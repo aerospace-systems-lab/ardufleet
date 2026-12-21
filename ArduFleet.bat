@@ -2,8 +2,13 @@
 rem Copyright (c) 2025-2026 Kieran Wood and The University of Manchester (Aerospace Systems Lab)
 rem Licensed under the PolyForm Noncommercial License 1.0.0. See LICENSE.
 rem ArduFleet: double-click to pick a mission and fly it.
-rem Where the MAVLink router is. 14555 is the ardupilot-multi-sim simulator (14554 is left for Mission Planner); a real router setup may differ.
+rem Where the MAVLink router is. In the ardupilot-multi-sim simulator ArduFleet uses 14555, leaving 14554 for
+rem Mission Planner and 14553 for FleetView; a real router setup may differ.
 set CONN=tcp:127.0.0.1:14555
+rem Seconds of silence before a vehicle is dropped from the list. Empty: keep it, tagged dormant.
+set FORGET=
+rem Seconds between status tables. 0: none.
+set STATUS=10
 
 cd /d "%~dp0"
 title ArduFleet
@@ -20,5 +25,7 @@ if errorlevel 1 (
   )
 )
 set ARDUFLEET_CONN=%CONN%
+set ARDUFLEET_FORGET=%FORGET%
+set ARDUFLEET_STATUS=%STATUS%
 ".venv\Scripts\python.exe" -m ardufleet %*
 pause

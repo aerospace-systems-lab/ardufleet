@@ -15,7 +15,8 @@ mav = mavutil.mavlink
 
 
 class Link:
-    def __init__(self, address, sysid, on_message, log):
+    def __init__(self, address, sysid, on_message, log, must_connect=True):
+        """With must_connect=False, a router that isn't there yet is retried in the background"""
         self.address, self.sysid = address, sysid
         self.on_message, self.log = on_message, log
         self._send_lock = threading.Lock()
@@ -25,7 +26,9 @@ class Link:
         try:
             self._open()
         except Exception as e:
-            raise ArduFleetError(f"Can't reach the MAVLink router at {address} ({e}). Is it running?") from None
+            if must_connect:
+                raise ArduFleetError(f"Can't reach the MAVLink router at {address} ({e}). Is it running?") from None
+            self.log.event('link', msg=f"can't reach the router at {address} ({e}), still trying")
         threading.Thread(target=self._receive, name='link-rx', daemon=True).start()
         threading.Thread(target=self._heartbeat, name='link-hb', daemon=True).start()
 
@@ -44,7 +47,8 @@ class Link:
             self.log.event('link', msg=f'router connection lost: {why}')
         with self._send_lock:
             try:
-                self.master.close()
+                if self.master:
+                    self.master.close()
             except Exception:
                 pass
         while not self._closed:
@@ -57,6 +61,10 @@ class Link:
     def _receive(self):
         last = time.monotonic()
         while not self._closed:
+            if not self.up:
+                self._down('not connected')
+                last = time.monotonic()
+                continue
             try:
                 msg = self.master.recv_match(blocking=True, timeout=0.5)
             except Exception as e:

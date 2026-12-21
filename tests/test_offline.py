@@ -35,7 +35,9 @@ class FakeVehicle:
 
     def hear(self, msg):
         msg.pack(self.out)
-        self.fleet._on_message(self.fleet._decoder.parse_char(msg.get_msgbuf()))
+        with self.fleet._decoder_lock:      # the fake vehicles share one decoder, from several threads
+            decoded = self.fleet._decoder.parse_char(msg.get_msgbuf())
+        self.fleet.roster._on_message(decoded)
 
     def tell(self):
         self.hear(m.MAVLink_heartbeat_message(self.type, 3, 81 | (128 if self.armed else 0), self.mode, 4, 3))
@@ -80,8 +82,8 @@ class FakeVehicle:
 
 
 class FakeLink:
-    def __init__(self, address, sysid, on_message, log):
-        self.sysid, self.vehicles = sysid, []
+    def __init__(self, address, sysid, on_message, log, must_connect=True):
+        self.address, self.sysid, self.vehicles, self.up = address, sysid, [], True
         self.mav = m.MAVLink(self, srcSystem=sysid, srcComponent=190)
         self.rx = m.MAVLink(None)
 
@@ -100,11 +102,12 @@ class FakeLink:
 
 class Offline(unittest.TestCase):
     def setUp(self):
-        patch = mock.patch('ardufleet.fleet.Link', FakeLink)
+        patch = mock.patch('ardufleet.roster.Link', FakeLink)
         patch.start()
         self.addCleanup(patch.stop)
         self.fleet = Fleet(log=Recorder(echo=False))
         self.fleet._decoder = m.MAVLink(None)
+        self.fleet._decoder_lock = threading.Lock()
         self.fleet.param = lambda tel, name, tries=3: tel.params.get(name)
         self.addCleanup(self.fleet.close)
 
@@ -114,6 +117,14 @@ class Offline(unittest.TestCase):
         threading.Thread(target=fake.run, daemon=True).start()
         self.addCleanup(setattr, fake, 'stop', True)
         return fake, self.fleet.vehicle(sysid)
+
+    def heard_only(self, sysid, **k):
+        """A vehicle on the network that the script never asks for"""
+        fake = FakeVehicle(self.fleet, sysid, **k)
+        self.fleet.link.vehicles.append(fake)
+        threading.Thread(target=fake.run, daemon=True).start()
+        self.addCleanup(setattr, fake, 'stop', True)
+        return fake
 
     def modes_sent(self, fake):
         return [x.custom_mode if x.get_type() == 'SET_MODE' else int(x.param2) for x in fake.sent
@@ -501,7 +512,8 @@ class Offline(unittest.TestCase):
 
     def test_monitor_survives_a_surprise(self):
         fake, v = self.add()
-        with mock.patch.object(self.fleet, '_log_state', side_effect=RuntimeError('boom')):
+        with mock.patch.object(self.fleet, '_watch_vehicle', side_effect=RuntimeError('boom')), \
+                mock.patch.object(self.fleet.roster, '_log_state', side_effect=RuntimeError('boom')):
             time.sleep(1)
         v.goto(52.002, -4.0, alt=10, wait=False)
         time.sleep(0.3)
@@ -528,6 +540,52 @@ class Offline(unittest.TestCase):
                 row = json.loads(f.readline())
             log.close()
         self.assertEqual((row['kind'], row['id'], row['alt']), ('state', 20, 1.5))
+
+    # --- roster ---------------------------------------------------------------------------------
+    def test_roster_keeps_a_dormant_vehicle_tagged(self):
+        with mock.patch('ardufleet.roster.DORMANT_S', 0.5):
+            fake = self.heard_only(30, mav_type=10)
+            time.sleep(0.3)
+            fake.quiet = True
+            time.sleep(1.2)
+            r = self.fleet.roster
+            self.assertEqual(r.state_of(30), 'dormant')
+            self.assertNotIn(30, r.ids())
+            self.assertIn('dormant', r.table())
+            fake.quiet = False
+            time.sleep(0.5)
+            self.assertIn(r.state_of(30), ('new', 'active'))
+
+    def test_roster_forgets_after_n_seconds_but_not_a_vehicle_in_use(self):
+        with mock.patch('ardufleet.roster.DORMANT_S', 0.3):
+            self.fleet.roster.forget_s = 0.6
+            idle = self.heard_only(30, mav_type=10)
+            used = self.add(20)[0]          # add() gets it with fleet.vehicle(), so it's in use
+            idle.quiet = used.quiet = True
+            time.sleep(1.5)
+            self.assertNotIn(30, self.fleet.roster.heard)
+            self.assertIn(20, self.fleet.roster.heard)
+            idle.quiet = False
+            time.sleep(0.5)
+            self.assertIn(30, self.fleet.roster.heard)      # back as a new arrival
+
+    def test_shared_roster_outlives_the_mission(self):
+        with tempfile.TemporaryDirectory() as d:
+            session, run = Recorder(d, 'session', echo=False), Recorder(d, 'run', echo=False)
+            roster = self.fleet.roster
+            roster.log = session
+            mission = Fleet(log=run, roster=roster)
+            mission.log.event('script', msg='from the mission')
+            session.event('joined', 40, msg='from the roster')
+            mission.close()
+            session.event('joined', 41, msg='after the mission')
+            rows = {n: [json.loads(x)['msg'] for x in open(os.path.join(r.path, 'events.jsonl')) if '"msg"' in x]
+                    for n, r in (('session', session), ('run', run))}
+            session.close(), run.close()
+        self.assertFalse(roster._closed)
+        self.assertIn('from the mission', rows['session'])
+        self.assertIn('from the roster', rows['run'])
+        self.assertNotIn('after the mission', rows['run'])
 
 
 if __name__ == '__main__':

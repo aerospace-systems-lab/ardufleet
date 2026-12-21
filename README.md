@@ -17,7 +17,7 @@ def main(fleet):
     fleet.rtl()
 ```
 
-**On Windows, double-click `ArduFleet.bat`.** It lists the vehicles and missions, asks which mission to fly, then asks you to type FLY. The first time, it makes its own Python environment in `.venv` and installs pymavlink, which needs the internet. Edit the `CONN` line at the top of the bat to change where the router is.
+**On Windows, double-click `ArduFleet.bat`.** From then until you quit, it keeps track of every vehicle on the network and logs them (see [The roster](#the-roster)). It lists the vehicles and missions, asks which mission to fly, then asks you to type FLY. The first time, it makes its own Python environment in `.venv` and installs pymavlink, which needs the internet. Edit the `CONN` line at the top of the bat to change where the router is.
 
 **On Linux or macOS, or from any terminal**, with Python 3.10 or newer (tested on 3.14):
 
@@ -25,6 +25,7 @@ def main(fleet):
 pip install -r requirements.txt
 python -m ardufleet                                   # the same menu as the bat
 python -m ardufleet list                              # who is on the network
+python -m ardufleet watch                             # track and log every vehicle until Ctrl-C, commanding nothing
 python -m ardufleet fly missions/demo_copter.py 20    # fly a script (asks you to type FLY first)
 python -m ardufleet log logs/<run folder>             # read back what happened
 ```
@@ -44,7 +45,18 @@ A purpose-built router is planned. Until then, use [mavp2p](https://github.com/b
 
 Run only one router per set of vehicles. Two routers that both reach the same vehicles forward each other's messages in a loop.
 
-For the [ardupilot-multi-sim](https://github.com/aerospace-systems-lab/ardupilot-multi-sim) simulator, which has its own router, use `--conn tcp:127.0.0.1:14555` and connect Mission Planner to the other port, 14554.
+For the [ardupilot-multi-sim](https://github.com/aerospace-systems-lab/ardupilot-multi-sim) simulator, which has its own router, use `--conn tcp:127.0.0.1:14555`. That leaves 14554 for Mission Planner and 14553 for [FleetView](https://github.com/aerospace-systems-lab/fleetview).
+
+## The roster
+ArduFleet keeps a list of every vehicle it hears: the roster. The menu and `watch` keep it from launch until you quit, whether or not a mission is flying. A status table every 10 s shows each vehicle's mode, armed state, battery, GPS and how long ago it was last heard, plus the router connection and how many threads are running.
+
+* A vehicle is **new** for its first 10 s, then **active**, and **dormant** after 10 s with nothing heard. If it's heard again, it's active again.
+* Dormant vehicles **stay on the list, tagged dormant**, unless you set `FORGET` in the bat (or `--forget S`, or the `ARDUFLEET_FORGET` environment variable) to drop them after that many seconds of silence. A vehicle a mission is using is never dropped.
+* If an ID comes back as a different kind of vehicle (a restarted simulator), it's treated as a new arrival.
+* `STATUS` in the bat (or `ARDUFLEET_STATUS`, or `--status S` for `watch`) sets how often the table prints. 0 turns it off.
+* The roster only listens. It sends nothing to vehicles except the parameter reads and data rates a mission asks for.
+
+[FleetView](https://github.com/aerospace-systems-lab/fleetview) runs its own copy of the same roster code, as a separate program on its own connection (ID 253). Running both gives an independent second view: if they disagree about a vehicle, one of the links has a problem.
 
 ## Commands
 Each one waits until it has finished, or raises an error. Add `wait=False` to carry on at once; you get a task back with `.wait()` and `.done`.
@@ -89,7 +101,9 @@ Each one waits until it has finished, or raises an error. Add `wait=False` to ca
 * Planes and VTOLs can't `follow` yet.
 
 ## Logs
-Each run gets a folder in `logs/` holding `events.jsonl` (every call, send, retry, ACK, confirmation, mode change, vehicle text and error, plus position, attitude, mode, battery and GPS twice a second) and a copy of the script. Add `--all` to `ardufleet log` to see the state lines, or `--id 20` for one vehicle.
+The menu writes a session log in `logs/`, from launch to quit: every vehicle's state twice a second, arrivals, departures, mode changes and vehicle messages, plus everything from each mission flown. `watch` writes the same kind of log.
+
+Each mission also gets its own folder in `logs/` holding `events.jsonl` (every call, send, retry, ACK, confirmation, mode change, vehicle text and error, plus position, attitude, mode, battery and GPS twice a second) and a copy of the script. Add `--all` to `ardufleet log` to see the state lines, or `--id 20` for one vehicle.
 
 ## Tests
 ```

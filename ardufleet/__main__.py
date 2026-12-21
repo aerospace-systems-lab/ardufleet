@@ -1,7 +1,7 @@
 # ArduFleet
 # Copyright (c) 2025-2026 Kieran Wood and The University of Manchester (Aerospace Systems Lab)
 # Licensed under the PolyForm Noncommercial License 1.0.0. See LICENSE.
-"""python -m ardufleet fly|list|log, or with nothing after it, a menu (what ArduFleet.bat runs)"""
+"""python -m ardufleet fly|watch|list|log, or with nothing after it, a menu (what ArduFleet.bat runs)"""
 import argparse
 import ast
 import os
@@ -12,6 +12,17 @@ from .errors import ArduFleetError
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_CONN = os.environ.get('ARDUFLEET_CONN', 'tcp:127.0.0.1:16000')
+# Seconds of silence before a vehicle is dropped from the roster. Empty: keep it, tagged dormant.
+DEFAULT_FORGET = os.environ.get('ARDUFLEET_FORGET', '')
+# Seconds between status tables in the menu and in watch. 0: none.
+DEFAULT_STATUS = os.environ.get('ARDUFLEET_STATUS', '10')
+
+
+def _seconds(text, name):
+    try:
+        return float(text) if str(text).strip() else None
+    except ValueError:
+        raise ArduFleetError(f'{name} must be a number of seconds, not {text!r}') from None
 
 
 def main():
@@ -22,6 +33,8 @@ def main():
     link = argparse.ArgumentParser(add_help=False)
     link.add_argument('--conn', default=DEFAULT_CONN, help='router address (default %(default)s)')
     link.add_argument('--sysid', type=int, default=254, help="ArduFleet's own system ID (default %(default)s)")
+    link.add_argument('--forget', default=DEFAULT_FORGET, metavar='S',
+                      help='drop a vehicle after S seconds of silence (default: keep it, tagged dormant)')
 
     f = sub.add_parser('fly', parents=[link], help='run a script')
     f.add_argument('script')
@@ -33,6 +46,9 @@ def main():
     f.add_argument('--logs', default='logs', help='log folder (default %(default)s)')
 
     sub.add_parser('list', parents=[link], help='show the vehicles on the network')
+    w = sub.add_parser('watch', parents=[link], help='track and log every vehicle until Ctrl-C, commanding nothing')
+    w.add_argument('--status', default=DEFAULT_STATUS, metavar='S', help='status table every S seconds (default %(default)s)')
+    w.add_argument('--logs', default='logs', help='log folder (default %(default)s)')
 
     g = sub.add_parser('log', help="print a run's timeline")
     g.add_argument('folder')
@@ -44,28 +60,53 @@ def main():
         from .recorder import show
         return show(a.folder, a.id, a.all)
 
-    from .fleet import Fleet
-    from .recorder import Recorder
+    from .recorder import SESSION_SHOWN, Recorder
+    from .roster import Roster
+    forget = _seconds(a.forget, '--forget')
     if a.do == 'list':
-        fleet = Fleet(a.conn, a.sysid, Recorder(echo=False))
+        roster = Roster(a.conn, a.sysid, Recorder(echo=False), forget)
         time.sleep(3)
-        print_vehicles(fleet)
-        return fleet.close()
+        print(roster.table())
+        return roster.close()
+    if a.do == 'watch':
+        log = Recorder(a.logs, 'watch', shown=SESSION_SHOWN)
+        roster = Roster(a.conn, a.sysid, log, forget, _seconds(a.status, '--status') or 0, must_connect=False)
+        print(f'Watching. Log: {log.path}   Ctrl-C to stop.')
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print('\nstopped')
+        finally:
+            roster.close()
+            log.close()
+        return 0
 
-    return fly_script(a.conn, a.sysid, a.script, a.args, a.yes, a.timeout, a.after, a.logs)
+    log = Recorder(a.logs, os.path.splitext(os.path.basename(a.script))[0])
+    roster = Roster(a.conn, a.sysid, log, forget)
+    try:
+        return fly_script(roster, a.script, a.args, a.yes, a.timeout, a.after, a.logs, log)
+    finally:
+        roster.close()
+        log.close()
 
 
-def fly_script(conn, sysid, script, args, yes=False, timeout=None, after='ask', logs='logs'):
+def fly_script(roster, script, args, yes=False, timeout=None, after='ask', logs='logs', log=None):
+    """Fly one script on a roster that's already running. Gives the script its own log folder,
+    unless `log` is the roster's own (as with `ardufleet fly`)."""
     from .fleet import Fleet
     from .recorder import Recorder
     from .runner import fly
     if not os.path.isfile(script):
         raise ArduFleetError(f'no such script: {script}')
-    log = Recorder(logs, os.path.splitext(os.path.basename(script))[0])
-    fleet = Fleet(conn, sysid, log)
+    own = log is None
+    if own:
+        log = Recorder(logs, os.path.splitext(os.path.basename(script))[0])
+    fleet = Fleet(log=log, roster=roster)
     try:
-        time.sleep(2)
-        print_vehicles(fleet)
+        if not roster.ids():
+            time.sleep(2)               # just started: give the vehicles a moment to be heard
+        print('\n' + roster.table())
         if not yes and input(f'\n{script} may arm these. Propellers can start without warning.\n'
                              'Everyone clear? Type FLY to start: ').strip() != 'FLY':
             print('Not started.')
@@ -75,7 +116,8 @@ def fly_script(conn, sysid, script, args, yes=False, timeout=None, after='ask', 
         return 0 if ok else 1
     finally:
         fleet.close()
-        log.close()
+        if own:
+            log.close()
 
 
 def missions():
@@ -94,55 +136,58 @@ def missions():
 
 
 def menu():
-    """For double-clicking: pick a mission, give its arguments, fly. Loops until Q."""
-    from .fleet import Fleet
-    from .recorder import Recorder, show
+    """
+    For double-clicking. Tracks and logs every vehicle from launch until Q or Ctrl-C, and flies missions
+    picked from the list on the same roster.
+    """
+    from .recorder import SESSION_SHOWN, Recorder, show
+    from .roster import Roster
     os.chdir(HERE)
+    forget = _seconds(DEFAULT_FORGET, 'ARDUFLEET_FORGET')
+    session = Recorder('logs', 'session', shown=SESSION_SHOWN)
+    roster = Roster(DEFAULT_CONN, 254, session, forget, _seconds(DEFAULT_STATUS, 'ARDUFLEET_STATUS') or 0,
+                    must_connect=False)
+    keep = 'kept, tagged dormant' if forget is None else f'dropped after {forget:g} s'
+    print(f'=== ArduFleet ===   router {DEFAULT_CONN}   (set CONN in ArduFleet.bat to change)\n'
+          f'Quiet vehicles are {keep}. Session log: {session.path}')
     last_log = None
-    while True:
-        print(f'\n=== ArduFleet ===   router {DEFAULT_CONN}   (set CONN in ArduFleet.bat to change)')
-        try:
-            fleet = Fleet(DEFAULT_CONN, 254, Recorder(echo=False))
-            time.sleep(3)
-            print_vehicles(fleet)
-            fleet.close()
-        except ArduFleetError as e:
-            print(f'\n{e}')
-        found = missions()
-        print('\nMissions:')
-        for n, (name, _, doc) in enumerate(found, 1):
-            print(f'  {n:2}  {name:<14} {doc}')
-        pick = input('\nNumber to fly, Enter to look again, L for the last log, Q to quit: ').strip().lower()
-        if pick == 'q':
-            return 0
-        if pick == 'l':
-            if last_log:
-                show(last_log)
-            else:
-                print('Nothing flown yet in this window.')
-            continue
-        if not pick.isdigit() or not 1 <= int(pick) <= len(found):
-            continue
-        name, path, doc = found[int(pick) - 1]
-        args = input(f'Arguments for {name} (usually vehicle IDs, see "Usage" above), Enter for none: ').split()
-        before = set(os.listdir('logs')) if os.path.isdir('logs') else set()
-        try:
-            fly_script(DEFAULT_CONN, 254, path, args)
-        except ArduFleetError as e:
-            print(f'\nardufleet: {e}')
-        except KeyboardInterrupt:
-            print('\nstopped')
-        new = sorted(set(os.listdir('logs')) - before) if os.path.isdir('logs') else []
-        last_log = os.path.join('logs', new[-1]) if new else last_log
-
-
-def print_vehicles(fleet):
-    ids = fleet.ids()
-    print(f'\n{len(ids)} vehicle(s) heard:')
-    for i in ids:
-        s = fleet._heard[i].snapshot()
-        print(f"  {i:3}  {s['mode'] or '?':<10} {'ARMED' if s['armed'] else 'disarmed':<9} "
-              f"battery {s['battery']}%  GPS fix {s['gps_fix']}, {s['satellites']} sats  {s['lat']}, {s['lon']}")
+    try:
+        time.sleep(2)
+        while True:
+            print('\n' + roster.table())
+            found = missions()
+            print('\nMissions:')
+            for n, (name, _, doc) in enumerate(found, 1):
+                print(f'  {n:2}  {name:<14} {doc}')
+            pick = input('\nNumber to fly, Enter to look again, L for the last mission log, Q to quit: ').strip().lower()
+            if pick == 'q':
+                return 0
+            if pick == 'l':
+                if last_log:
+                    show(last_log)
+                else:
+                    print('Nothing flown yet in this window.')
+                continue
+            if not pick.isdigit() or not 1 <= int(pick) <= len(found):
+                continue
+            name, path, doc = found[int(pick) - 1]
+            args = input(f'Arguments for {name} (usually vehicle IDs, see "Usage" above), Enter for none: ').split()
+            before = set(os.listdir('logs'))
+            try:
+                fly_script(roster, path, args)
+            except ArduFleetError as e:
+                print(f'\nardufleet: {e}')
+            except KeyboardInterrupt:
+                print('\nstopped')
+            new = sorted(set(os.listdir('logs')) - before)
+            last_log = os.path.join('logs', new[-1]) if new else last_log
+    except (KeyboardInterrupt, EOFError):
+        print('\nstopped')
+        return 0
+    finally:
+        roster.close()
+        session.close()
+        print(f'Session log: {session.path}')
 
 
 try:
