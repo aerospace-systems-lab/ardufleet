@@ -8,6 +8,7 @@ import sys
 import traceback
 from multiprocessing.connection import Client
 
+from .errors import ArduFleetError
 from .remote import Pipe, RemoteFleet
 
 
@@ -27,6 +28,10 @@ def main():
     except SystemExit as e:
         code = 0 if e.code in (None, 0) else 1
         end = {'end': 'error' if code else 'ok', 'why': f'script exited: {e.code}'}
+    except ArduFleetError as e:
+        # Stopped by ArduFleet (a fault, a hold, a vehicle that isn't there): the reason is enough
+        print(f'Mission stopped: {e}')
+        end, code = {'end': 'error', 'why': f'{type(e).__name__}: {e}'}, 1
     except BaseException as e:
         traceback.print_exc()
         end, code = {'end': 'error', 'why': f'{type(e).__name__}: {e}'}, 1

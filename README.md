@@ -104,7 +104,7 @@ Each one waits until it has finished, or raises an error. Add `wait=False` to ca
 
 ## When something goes wrong
 * **Any vehicle error holds every vehicle the script has used**, and raises the error in the script. Further movement is refused until `fleet.clear_faults()`; `hold`, `land`, `rtl` and `disarm` always work. Errors stay in `vehicle.errors`.
-* **The script runs in its own process.** If it raises, exits, hangs past `--timeout`, or crashes Python, or you press Ctrl-C, ArduFleet holds everything and asks what to do next.
+* **The script runs in its own process.** If it raises, exits, hangs past `--timeout`, or crashes Python, or you press Ctrl-C, ArduFleet holds everything and asks what to do next. When ArduFleet itself stops the script (a fault or a hold), it prints the reason in one line, `Mission stopped: ...`, not a traceback.
 * **`hold`, `land` and `rtl` jump the queue** and repeat 5 times a second until the vehicle's heartbeat shows the new mode.
 * **If a pilot or ground station changes a vehicle's mode**, ArduFleet leaves that vehicle alone, holds the others and tells the script. `vehicle.take_control()` takes it back.
 * **If the link to a vehicle drops for 5 s**, everything is held. ArduFleet keeps sending that vehicle its hold until it gets through, using a fresh position once it hears one.

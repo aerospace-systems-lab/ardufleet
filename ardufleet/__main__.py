@@ -159,6 +159,11 @@ def options(net, last_log, show):
         print(f'\nardufleet: {e}')
     except KeyboardInterrupt:
         print('\nstopped')
+    except Exception as e:              # the menu, its roster and its session log outlive any mission
+        net.log.event('warning', msg=f'mission ended with an internal error: {e!r}')
+        print(f'\nThe mission ended with an internal error: {e!r}. Back to the menu; details in the session log.')
+        import traceback
+        net.log.event('warning', msg=traceback.format_exc())
     new = sorted(set(os.listdir('logs')) - before)
     return os.path.join('logs', new[-1]) if new else last_log
 
