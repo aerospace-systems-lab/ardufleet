@@ -135,10 +135,39 @@ def missions():
     return out
 
 
+def options(net, last_log, show):
+    """The mission options, asked with the status tables paused. Returns the latest mission log folder."""
+    found = missions()
+    print('\nMissions:')
+    for n, (name, _, doc) in enumerate(found, 1):
+        print(f'  {n:2}  {name:<14} {doc}')
+    pick = input('\nNumber to fly, L for the last mission log, Enter to go back: ').strip().lower()
+    if pick == 'l':
+        if last_log:
+            show(last_log)
+        else:
+            print('Nothing flown yet in this window.')
+        return last_log
+    if not pick.isdigit() or not 1 <= int(pick) <= len(found):
+        return last_log
+    name, path, doc = found[int(pick) - 1]
+    args = input(f'Arguments for {name} (usually vehicle IDs, see "Usage" above), Enter for none: ').split()
+    before = set(os.listdir('logs'))
+    try:
+        fly_script(net, path, args)
+    except ArduFleetError as e:
+        print(f'\nardufleet: {e}')
+    except KeyboardInterrupt:
+        print('\nstopped')
+    new = sorted(set(os.listdir('logs')) - before)
+    return os.path.join('logs', new[-1]) if new else last_log
+
+
 def menu():
     """
     For double-clicking. Tracks and logs every vehicle from launch until Q or Ctrl-C, and flies missions
-    picked from the list on the same roster.
+    picked from the list on the same roster. While it's idle a status table prints every ARDUFLEET_STATUS
+    seconds; O opens the mission options, and the tables pause until it's back, so no question scrolls away.
     """
     from .recorder import SESSION_SHOWN, Recorder, show
     from .network import Network
@@ -150,37 +179,23 @@ def menu():
     keep = 'kept, tagged dormant' if forget is None else f'dropped after {forget:g} s'
     print(f'=== ArduFleet ===   router {DEFAULT_CONN}   (set CONN in ArduFleet.bat to change)\n'
           f'Quiet vehicles are {keep}. Session log: {session.path}')
+    net.status_hint = 'Type O and Enter for mission options, Enter for the table now, Q to quit.'
     last_log = None
     try:
         time.sleep(2)
+        net.resume_status()
         while True:
-            print('\n' + net.table())
-            found = missions()
-            print('\nMissions:')
-            for n, (name, _, doc) in enumerate(found, 1):
-                print(f'  {n:2}  {name:<14} {doc}')
-            pick = input('\nNumber to fly, Enter to look again, L for the last mission log, Q to quit: ').strip().lower()
+            pick = input().strip().lower()      # the question is the hint under each table
             if pick == 'q':
                 return 0
-            if pick == 'l':
-                if last_log:
-                    show(last_log)
-                else:
-                    print('Nothing flown yet in this window.')
+            if pick != 'o':
+                net.resume_status()
                 continue
-            if not pick.isdigit() or not 1 <= int(pick) <= len(found):
-                continue
-            name, path, doc = found[int(pick) - 1]
-            args = input(f'Arguments for {name} (usually vehicle IDs, see "Usage" above), Enter for none: ').split()
-            before = set(os.listdir('logs'))
+            net.pause_status()
             try:
-                fly_script(net, path, args)
-            except ArduFleetError as e:
-                print(f'\nardufleet: {e}')
-            except KeyboardInterrupt:
-                print('\nstopped')
-            new = sorted(set(os.listdir('logs')) - before)
-            last_log = os.path.join('logs', new[-1]) if new else last_log
+                last_log = options(net, last_log, show)
+            finally:
+                net.resume_status()
     except (KeyboardInterrupt, EOFError):
         print('\nstopped')
         return 0

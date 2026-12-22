@@ -38,6 +38,9 @@ class Network:
         """
         self.log = log or Recorder()
         self.status_s = status_s
+        self.status_hint = ''           # a line printed under each status table, such as what to type next
+        self._status_paused = False
+        self._status_now = False
         self.describe = None            # sysid, Telemetry -> state row; a Fleet adds its targets
         self._closed = False
         self.log.event('config', address=address, sysid=sysid, forget_s=forget_s)
@@ -113,9 +116,10 @@ class Network:
                 if now - t_log >= STATE_LOG_S:
                     t_log = now
                     self._log_state()
-                if self.status_s and now - t_status >= self.status_s:
-                    t_status = now
-                    text = self.table()
+                due = self.status_s and now - t_status >= self.status_s
+                if self._status_now or (due and not self._status_paused):
+                    t_status, self._status_now = now, False
+                    text = self.table() + (f'\n{self.status_hint}' if self.status_hint else '')
                     with PRINT_LOCK:
                         print('\n' + text, flush=True)
             except Exception as e:      # the watch must outlive any surprise
@@ -123,6 +127,15 @@ class Network:
                     self.log.event('warning', msg=f'roster: {e!r}')
                 except Exception:
                     pass
+
+    def pause_status(self):
+        """Stop the status tables, for instance while a question is waiting for an answer"""
+        self._status_paused = True
+
+    def resume_status(self):
+        """Start the status tables again, with one straight away"""
+        self._status_paused = False
+        self._status_now = True
 
     def _log_state(self):
         for tel in self.roster.vehicles(dormant=False):

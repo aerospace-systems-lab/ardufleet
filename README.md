@@ -17,7 +17,7 @@ def main(fleet):
     fleet.rtl()
 ```
 
-**On Windows, double-click `ArduFleet.bat`.** From then until you quit, it keeps track of every vehicle on the network and logs them (see [The roster](#the-roster)). It lists the vehicles and missions, asks which mission to fly, then asks you to type FLY. The first time, it makes its own Python environment in `.venv` and installs pymavlink, which needs the internet. Edit the `CONN` line at the top of the bat to change where the router is.
+**On Windows, double-click `ArduFleet.bat`.** From then until you quit, it keeps track of every vehicle on the network and logs them (see [The roster](#the-roster)). While it waits, a status table of the vehicles prints every 10 s. Type O and Enter for the missions: it asks which to fly, then asks you to type FLY. The status tables pause from O until you're back, so a question never scrolls away while it waits for you. The first time, it makes its own Python environment in `.venv` and installs pymavlink, which needs the internet. Edit the `CONN` line at the top of the bat to change where the router is.
 
 **On Linux or macOS, or from any terminal**, with Python 3.10 or newer (tested on 3.14):
 
@@ -48,7 +48,7 @@ Run only one router per set of vehicles. Two routers that both reach the same ve
 For the [ardupilot-multi-sim](https://github.com/aerospace-systems-lab/ardupilot-multi-sim) simulator, which has its own router, use `--conn tcp:127.0.0.1:14555`. That leaves 14554 for Mission Planner and 14553 for [FleetView](https://github.com/aerospace-systems-lab/fleetview).
 
 ## The roster
-ArduFleet keeps a list of everything it hears: the roster. The menu and `watch` keep it from launch until you quit, whether or not a mission is flying. A status table every 10 s shows each vehicle's mode, armed state, battery, GPS and how long ago it was last heard, plus the router connection and how many threads are running. Ground stations and routers on the network are listed on one line at the end.
+ArduFleet keeps a list of everything it hears: the roster. The menu and `watch` keep it from launch until you quit, whether or not a mission is flying. While the menu waits, a status table every 10 s (`ARDUFLEET_STATUS`) shows each vehicle's mode, armed state, battery, GPS and how long ago it was last heard, plus the router connection and how many threads are running. Ground stations and routers on the network are listed on one line at the end.
 
 * A system joins the roster on its **first message of any kind**. Its heartbeat then says what it is, and its position, battery, GPS and mode fill in as they arrive. Until then it shows as `?`.
 * A vehicle is **new** for its first 10 s, then **active**, and **dormant** after 10 s with nothing heard. If it's heard again, it's active again.
