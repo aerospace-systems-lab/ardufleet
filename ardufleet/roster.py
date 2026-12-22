@@ -507,18 +507,21 @@ class Link:
         self.address, self.sysid, self.compid = address, sysid, compid
         self.where = f'{name} at {address}' if name else address
         self._lost = f'{name} connection lost' if name else 'connection lost'
+        self._closed_by = f'the {name} closed the connection' if name else 'the other end closed the connection'
         self.on_message, self.on_event = on_message, on_event
         self.mav = _Sender(self)        # link.mav.command_long_send(...): as pymavlink's, through send()
         self._send_lock = threading.Lock()
         self._closed = False
-        self.up = False
+        self.up = False                 # a socket is open (sends can go out)
+        self.heard = False              # and something has arrived on it
+        self._said = None               # what the log was last told: 'up' or 'down'
         self.master = None
         try:
             self._open()
         except Exception as e:
             if must_connect:
                 raise ConnectionError(f"can't reach {self.where} ({e})") from None
-            self._event('link', f"can't reach {self.where} ({e}), still trying")
+            self._said_down(e)
         threading.Thread(target=self._receive, name='link-rx', daemon=True).start()
         if heartbeat:
             threading.Thread(target=self._heartbeat, name='link-hb', daemon=True).start()
@@ -527,19 +530,36 @@ class Link:
         if self.on_event:
             self.on_event(kind, text)
 
+    @property
+    def status(self):
+        """'up' (data arriving), 'waiting' (connected, nothing heard yet) or 'DOWN', for status tables"""
+        return 'up' if self.heard else 'waiting' if self.up else 'DOWN'
+
     def _open(self):
-        self.master = mavutil.mavlink_connection(self.address, source_system=self.sysid,
-                                                 source_component=self.compid, dialect='ardupilotmega',
-                                                 retries=1)
-        self.up = True
-        self._event('link', f'connected to {self.where} as ID {self.sysid}')
+        master = mavutil.mavlink_connection(self.address, source_system=self.sysid,
+                                            source_component=self.compid, dialect='ardupilotmega', retries=1)
+        if isinstance(master, mavutil.mavtcp):
+            # pymavlink prints "EOF on TCP socket" on every read of a closed socket and returns nothing, which
+            # looks like silence. Make it an error instead, so the connection is redone at once, quietly.
+            def closed(*_):
+                raise ConnectionError(self._closed_by)
+            master.handle_eof = master.handle_disconnect = closed
+        self.master, self.heard, self.up = master, False, True
+        # "connected" is said when the first message arrives: some ports (Docker's, with the router
+        # stopped) accept a connection and then close it straight away.
+
+    def _said_down(self, why):
+        if self._said == 'up':
+            self._event('link', f'{self._lost}: {why}. Retrying every second')
+        elif self._said is None:
+            self._event('link', f'no connection to {self.where} ({why}). Still trying')
+        self._said = 'down'
 
     def _down(self, why):
         # Reconnect with a fresh socket. Nothing is queued meanwhile: a command that can't go out now
         # must never arrive late.
-        if self.up:
-            self.up = False
-            self._event('link', f'{self._lost}: {why}')
+        self.up = self.heard = False
+        self._said_down(why)
         with self._send_lock:
             try:
                 if self.master:
@@ -578,6 +598,11 @@ class Link:
                     last = time.monotonic()
                 continue
             last = now
+            if not self.heard:
+                self.heard = True
+                if self._said != 'up':
+                    self._said = 'up'
+                    self._event('link', f'connected to {self.where} as ID {self.sysid}')
             if msg.get_type() == 'BAD_DATA':
                 continue
             try:

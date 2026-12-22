@@ -85,6 +85,7 @@ class FakeVehicle:
 class FakeLink:
     def __init__(self, address, sysid, on_message, log, must_connect=True, also=None):
         self.address, self.sysid, self.vehicles, self.up = address, sysid, [], True
+        self.heard, self.status = True, 'up'
         self.mav = m.MAVLink(self, srcSystem=sysid, srcComponent=190)
         self.rx = m.MAVLink(None)
 

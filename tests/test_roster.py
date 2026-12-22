@@ -2,12 +2,15 @@
 # Copyright (c) 2025-2026 Kieran Wood and The University of Manchester (Aerospace Systems Lab)
 # Licensed under the PolyForm Noncommercial License 1.0.0. See LICENSE.
 """The standalone roster, with no vehicles or router.   Run: python -m unittest tests.test_roster"""
+import contextlib
+import io
 import os
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -227,6 +230,66 @@ class OnItsOwn(unittest.TestCase):
         self.assertIn('link        --  connected to', filed)
         self.assertIn('joined       9  heard a copter', filed)
         self.assertNotIn('lost', filed)                     # the sender closing its socket isn't a lost link
+
+    def _tcp_server(self, talk):
+        """A one-port TCP server: each connection gets talk(conn), then is closed. Returns the port."""
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen()
+        self.addCleanup(srv.close)
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                with conn:
+                    talk(conn)
+        threading.Thread(target=serve, daemon=True).start()
+        return srv.getsockname()[1]
+
+    def _watch_link(self, port, seconds):
+        """Link events and console output from a Link on the port for a few seconds"""
+        events, out = [], io.StringIO()
+        with contextlib.redirect_stdout(out):
+            link = R.Link(f'tcp:127.0.0.1:{port}', 253, lambda msg: None, lambda *e: events.append(e),
+                          must_connect=False, heartbeat=False, name='router')
+            time.sleep(seconds)
+            status = link.status
+            link.close()
+        return events, out.getvalue(), status
+
+    def test_tcp_port_that_closes_at_once(self):
+        # Docker's port proxy with the router stopped: accepts, then closes. One line, no "connected", no spam.
+        port = self._tcp_server(lambda conn: None)
+        events, printed, status = self._watch_link(port, 3.5)
+        self.assertNotIn('EOF', printed)
+        self.assertEqual(len(events), 1, events)
+        self.assertIn('no connection to router at tcp:127.0.0.1', events[0][1])
+        self.assertIn('the router closed the connection', events[0][1])
+        self.assertNotEqual(status, 'up')
+
+    def test_tcp_router_that_goes_away(self):
+        # Talks for a while, then every new connection is closed at once: connected, lost once, quiet retries.
+        out = m.MAVLink(None, srcSystem=9, srcComponent=1)
+        first = []
+
+        def talk(conn):
+            if first:
+                return
+            first.append(1)
+            for _ in range(5):
+                conn.sendall(heartbeat().pack(out))
+                time.sleep(0.2)
+        port = self._tcp_server(talk)
+        events, printed, status = self._watch_link(port, 4)
+        texts = [t for _, t in events]
+        self.assertNotIn('EOF', printed)
+        self.assertEqual(len(texts), 2, texts)
+        self.assertTrue(texts[0].startswith('connected to router at tcp:127.0.0.1'))
+        self.assertIn('router connection lost: the router closed the connection. Retrying every second', texts[1])
+        self.assertIn(status, ('waiting', 'DOWN'))
 
 
 if __name__ == '__main__':

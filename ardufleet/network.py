@@ -81,7 +81,7 @@ class Network:
     def table(self):
         """The status table, as text"""
         return self.roster.table(f"{time.strftime('%H:%M:%S')}  router {self.link.address} "
-                                 f"{'up' if self.link.up else 'DOWN'}   {self.roster.summary()}   "
+                                 f"{self.link.status}   {self.roster.summary()}   "
                                  f"threads {threading.active_count()}")
 
     # --- asking --------------------------------------------------------------------------------
