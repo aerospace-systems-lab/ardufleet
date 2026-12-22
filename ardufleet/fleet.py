@@ -13,10 +13,10 @@ from dataclasses import asdict, dataclass
 
 from pymavlink import mavutil
 
-from .errors import ArduFleetError, FleetHeld, LinkLost, LostControl, NotReady, VehicleError
+from .errors import ArduFleetError, FleetHeld, LinkLost, LostControl, NotReady, VehicleError, WrongVehicle
 from .recorder import Recorder
 from .network import WANTED, Network
-from .vehicle import EKF_CONST_POS, EKF_POS_ABS, KINDS, Vehicle
+from .vehicle import EKF_CONST_POS, EKF_POS_ABS, KINDS, Vehicle, same_kind
 
 mav = mavutil.mavlink
 
@@ -90,6 +90,8 @@ class Fleet:
                 self._request(self.net.get(sysid), ['GLOBAL_POSITION_INT'])
             time.sleep(0.5)
         tel = self.net.get(sysid)
+        if kind is not None and tel.kind in KINDS and not same_kind(kind, tel.kind):
+            raise WrongVehicle(f'vehicle {sysid} is a {tel.kind}, not a {kind}', sysid)
         if kind is None:
             kind = tel.kind
             if kind == 'plane' and (self.param(tel, 'Q_ENABLE') or 0) >= 1:
@@ -315,6 +317,12 @@ class Fleet:
 
         armed_before, w['armed'] = w['armed'], v.armed
         if not v.engaged or not v.in_control:
+            return
+        # Still the same vehicle? (Before anything else: its mode numbers mean something else now.)
+        wrong = v.wrong_vehicle()
+        if wrong:
+            v.in_control = False
+            self._stop_task(v, wrong)
             return
         if armed_before and not v.armed and task and not task.done and not task.ends_grounded and not task.cancelled:
             self._stop_task(v, VehicleError(f'{v.kind} {v.sysid} disarmed during {task.name}', v.sysid))

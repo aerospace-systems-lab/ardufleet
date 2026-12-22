@@ -20,12 +20,22 @@ import time
 from pymavlink import mavutil
 
 from . import geo
-from .errors import Interrupted, LinkLost, LostControl, NoReply, NotReady, Refused, Unsupported, VehicleError
+from .errors import (Interrupted, LinkLost, LostControl, NoReply, NotReady, Refused, Unsupported, VehicleError,
+                     WrongVehicle)
 from .telemetry import MODES, TICK, command_name, result_name
 
 mav = mavutil.mavlink
 
 RETRIES = 5
+# Kinds that are the same vehicle under another name: most quadplanes call themselves planes, and ArduRover
+# is a rover or a boat by its frame
+SAME_KIND = {'vtol': {'vtol', 'plane'}, 'plane': {'plane', 'vtol'}, 'rover': {'rover', 'boat'},
+             'boat': {'boat', 'rover'}}
+
+
+def same_kind(a, b):
+    """True if kinds a and b can be the same vehicle"""
+    return b in SAME_KIND.get(a, {a})
 REPLY_S = 1.0               # wait this long for an answer before sending again
 MODE_S = 1.5                # mode changes show in the 1 Hz heartbeat
 EMERGENCY_GAP_S = 0.2
@@ -260,7 +270,35 @@ class Vehicle:
     def _send(self, task, fn):
         with self._lock:            # shared with cancelling: see the top of the file
             self._alive(task)
+            self._check_identity()
             return self.fleet.link.send(fn)
+
+    def _log_send(self, sent, **fields):
+        """A 'send' line for what went out; while the link is down nothing goes out, so nothing is logged
+        (one 'not_sent' line marks the start of each gap)"""
+        if sent:
+            self._unsent = False
+            self.log.event('send', self.sysid, **fields)
+        elif not getattr(self, '_unsent', False):
+            self._unsent = True
+            self.log.event('not_sent', self.sysid, msg=f"{fields.get('msg')}: not connected, still trying")
+
+    def wrong_vehicle(self):
+        """A WrongVehicle error if this ID is no longer the kind of vehicle it was taken as (a simulator
+        restarted with different vehicles, or IDs reused), else None"""
+        now = self.tel.kind
+        if now is None or now not in KINDS or same_kind(self.kind, now):
+            return None
+        return WrongVehicle(f'ID {self.sysid} is now a {now}, not the {self.kind} it was taken as: '
+                            f'sending it nothing more', self.sysid)
+
+    def _check_identity(self):
+        """The last check before anything goes out. A different vehicle gets nothing more, and the
+        fleet-wide hold that follows leaves it alone."""
+        error = self.wrong_vehicle()
+        if error:
+            self.in_control = False
+            raise error
 
     def _wait(self, task, test, timeout):
         """True as soon as test() is true, False on timeout. Stops at once if the task is cancelled."""
@@ -303,12 +341,12 @@ class Vehicle:
         for n in range(RETRIES):
             t = time.monotonic()
             if place:
-                self._send(task, lambda m: m.command_int_send(
+                sent = self._send(task, lambda m: m.command_int_send(
                     self.sysid, self.tel.compid, mav.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, command, 0, 0, *p[:4],
                     int(place[0] * 1e7), int(place[1] * 1e7), place[2]))
             else:
-                self._send(task, lambda m: m.command_long_send(self.sysid, self.tel.compid, command, n, *p))
-            self.log.event('send', self.sysid, msg=what, attempt=n + 1, params=p, place=place)
+                sent = self._send(task, lambda m: m.command_long_send(self.sysid, self.tel.compid, command, n, *p))
+            self._log_send(sent, msg=what, attempt=n + 1, params=p, place=place)
             if n:
                 self.log.event('retry', self.sysid, msg=what, attempt=n + 1)
             self._wait(task, lambda: answers() or (done and done()), REPLY_S)
@@ -342,12 +380,13 @@ class Vehicle:
         number = self.mode_numbers[mode]
         # Alternate the two ways of asking: SET_MODE is older and more widely supported
         if n % 2 == 0:
-            self._send(task, lambda m: m.set_mode_send(self.sysid, mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, number))
+            sent = self._send(task, lambda m: m.set_mode_send(self.sysid, mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+                                                              number))
         else:
-            self._send(task, lambda m: m.command_long_send(
+            sent = self._send(task, lambda m: m.command_long_send(
                 self.sysid, self.tel.compid, mav.MAV_CMD_DO_SET_MODE, 0, mav.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
                 number, 0, 0, 0, 0, 0))
-        self.log.event('send', self.sysid, msg=f'mode {mode}', attempt=n + 1)
+        self._log_send(sent, msg=f'mode {mode}', attempt=n + 1)
 
     def _mode_refused(self, t):
         acks = self.tel.acks_since(t, mav.MAVLINK_MSG_ID_SET_MODE, mav.MAV_CMD_DO_SET_MODE)
@@ -463,9 +502,9 @@ class Vehicle:
             # Armed on the ground: the safest hold is motors off. An ordinary disarm, which
             # ArduPilot refuses if it's really in the air, so the hold below still follows.
             task.ends_grounded = True
-            self._send(task, lambda m: m.command_long_send(
+            sent = self._send(task, lambda m: m.command_long_send(
                 self.sysid, self.tel.compid, mav.MAV_CMD_COMPONENT_ARM_DISARM, 0, 0, 0, 0, 0, 0, 0, 0))
-            self.log.event('send', self.sysid, msg='disarm (on the ground)')
+            self._log_send(sent, msg='disarm (on the ground)')
             if self._wait(task, lambda: not self.tel.armed, 1.5):
                 return None
         self._finish_climb_out(task)
@@ -535,10 +574,10 @@ class Vehicle:
                 mav.POSITION_TARGET_TYPEMASK_AY_IGNORE | mav.POSITION_TARGET_TYPEMASK_AZ_IGNORE |
                 mav.POSITION_TARGET_TYPEMASK_YAW_IGNORE | mav.POSITION_TARGET_TYPEMASK_YAW_RATE_IGNORE)
         self.target = (lat, lon, alt)
-        self._send(task, lambda m: m.set_position_target_global_int_send(
+        sent = self._send(task, lambda m: m.set_position_target_global_int_send(
             0, self.sysid, self.tel.compid, mav.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, mask,
             int(lat * 1e7), int(lon * 1e7), alt, 0, 0, 0, 0, 0, 0, 0, 0))
-        self.log.event('send', self.sysid, msg='target', lat=round(lat, 7), lon=round(lon, 7), alt=round(alt, 1),
+        self._log_send(sent, msg='target', lat=round(lat, 7), lon=round(lon, 7), alt=round(alt, 1),
                        off=self._off(lat, lon, alt))
 
     def _off(self, lat, lon, alt):

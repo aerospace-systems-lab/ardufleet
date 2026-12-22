@@ -517,6 +517,49 @@ class Offline(unittest.TestCase):
         self.assertEqual(last.lat_int, 520010000)
         self.assertFalse(v.busy)
 
+    def test_a_different_vehicle_on_the_same_id_gets_nothing(self):
+        # A simulator restarted with other vehicles: copter 20 comes back as a plane mid-mission
+        fa, a = self.add(20)
+        fb, b = self.add(21)
+        a.goto(52.002, -4.0, alt=10, wait=False)
+        b.goto(52.0, -4.002, alt=10, wait=False)
+        time.sleep(0.5)
+        fa.type = m.MAV_TYPE_FIXED_WING
+        time.sleep(1.5)                         # copter targets are re-sent once a second: the next one is refused
+        self.assertIsInstance(a.last_error, errors.WrongVehicle)
+        self.assertIn('ID 20 is now a plane, not the copter', str(a.last_error))
+        self.assertFalse(a.in_control)
+        fa.sent.clear()
+        time.sleep(1.5)
+        # Nothing that moves it or changes it, not even the fleet-wide hold (reading a parameter is fine)
+        reads = ('PARAM_REQUEST_READ',)
+        stream = m.MAV_CMD_SET_MESSAGE_INTERVAL
+        commands = [x.get_type() for x in fa.sent if x.get_type() not in reads
+                    and not (x.get_type() == 'COMMAND_LONG' and x.command == stream)]
+        self.assertEqual(commands, [])
+        self.assertEqual(b.mode, 'GUIDED')      # the other one is held (copter hold: GUIDED here)
+        self.assertIsNotNone(self.fleet.fault_reason)
+        with self.assertRaises(errors.VehicleError):
+            a.hold()
+
+    def test_a_vehicle_asked_for_as_the_wrong_kind_is_refused(self):
+        self.heard_only(30, mav_type=m.MAV_TYPE_GROUND_ROVER)
+        with self.assertRaises(errors.WrongVehicle):
+            self.fleet.vehicle(30, kind='copter')
+        self.heard_only(31, mav_type=m.MAV_TYPE_FIXED_WING)
+        self.assertEqual(self.fleet.vehicle(31, kind='vtol').kind, 'vtol')     # a quadplane calling itself a plane
+
+    def test_nothing_is_logged_as_sent_while_the_link_is_down(self):
+        fake, v = self.add()
+        seen = []
+        event = self.fleet.log.event
+        self.fleet.log.event = lambda kind, *a, **k: (seen.append(kind), event(kind, *a, **k))[1]
+        self.fleet.link.send = lambda fn: False
+        v.goto(52.002, -4.0, alt=10, wait=False)
+        time.sleep(1.5)
+        self.assertNotIn('send', seen)
+        self.assertEqual(seen.count('not_sent'), 1)
+
     def test_limits_and_misuse(self):
         fake, v = self.add()
         for call in (lambda: v.goto(52.0, -4.0, alt=500), lambda: v.goto(float('nan'), -4.0, alt=10),

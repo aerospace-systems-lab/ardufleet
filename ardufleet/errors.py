@@ -47,6 +47,12 @@ class LinkLost(VehicleError):
     code = 'link_lost'
 
 
+class WrongVehicle(VehicleError):
+    """The system ID now belongs to a different type of vehicle (a simulator restarted, or IDs reused), or
+    isn't the kind a script asked for. Nothing more is sent to it."""
+    code = 'wrong_vehicle'
+
+
 class Interrupted(VehicleError):
     """This command was replaced by a newer or more urgent one. Not a fault in itself."""
     code = 'interrupted'
@@ -59,4 +65,4 @@ class FleetHeld(ArduFleetError):
 
 
 BY_NAME = {c.__name__: c for c in (ArduFleetError, VehicleError, NotReady, Refused, NoReply, Unsupported,
-                                   LostControl, LinkLost, Interrupted, FleetHeld)}
+                                   LostControl, LinkLost, WrongVehicle, Interrupted, FleetHeld)}

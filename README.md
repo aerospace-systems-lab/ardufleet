@@ -108,6 +108,7 @@ Each one waits until it has finished, or raises an error. Add `wait=False` to ca
 * **`hold`, `land` and `rtl` jump the queue** and repeat 5 times a second until the vehicle's heartbeat shows the new mode.
 * **If a pilot or ground station changes a vehicle's mode**, ArduFleet leaves that vehicle alone, holds the others and tells the script. `vehicle.take_control()` takes it back.
 * **If the link to a vehicle drops for 5 s**, everything is held. ArduFleet keeps sending that vehicle its hold until it gets through, using a fresh position once it hears one.
+* **Every command is checked against the vehicle's type just before it goes out.** If an ID comes back as a different type of vehicle (a simulator restarted with other vehicles, or IDs reused), ArduFleet sends it nothing more, holds the others and tells the script (`WrongVehicle`). `fleet.vehicle(id, kind=...)` likewise refuses a vehicle that isn't that kind (a quadplane calling itself a plane, or a rover a boat, still counts).
 * A vehicle already landing or returning is left to finish. A copter that's armed on the ground is disarmed, not held.
 * Disarm is never forced.
 
