@@ -48,15 +48,31 @@ Run only one router per set of vehicles. Two routers that both reach the same ve
 For the [ardupilot-multi-sim](https://github.com/aerospace-systems-lab/ardupilot-multi-sim) simulator, which has its own router, use `--conn tcp:127.0.0.1:14555`. That leaves 14554 for Mission Planner and 14553 for [FleetView](https://github.com/aerospace-systems-lab/fleetview).
 
 ## The roster
-ArduFleet keeps a list of every vehicle it hears: the roster. The menu and `watch` keep it from launch until you quit, whether or not a mission is flying. A status table every 10 s shows each vehicle's mode, armed state, battery, GPS and how long ago it was last heard, plus the router connection and how many threads are running.
+ArduFleet keeps a list of everything it hears: the roster. The menu and `watch` keep it from launch until you quit, whether or not a mission is flying. A status table every 10 s shows each vehicle's mode, armed state, battery, GPS and how long ago it was last heard, plus the router connection and how many threads are running. Ground stations and routers on the network are listed on one line at the end.
 
+* A system joins the roster on its **first message of any kind**. Its heartbeat then says what it is, and its position, battery, GPS and mode fill in as they arrive. Until then it shows as `?`.
 * A vehicle is **new** for its first 10 s, then **active**, and **dormant** after 10 s with nothing heard. If it's heard again, it's active again.
-* Dormant vehicles **stay on the list, tagged dormant**, unless you set `FORGET` in the bat (or `--forget S`, or the `ARDUFLEET_FORGET` environment variable) to drop them after that many seconds of silence. A vehicle a mission is using is never dropped.
+* Dormant vehicles **stay on the list, tagged dormant**, unless you set `FORGET` in the bat (or `--forget S`, or the `ARDUFLEET_FORGET` environment variable) to drop them after that many seconds of silence. A vehicle that was armed when last heard, or that a mission is using, is never dropped.
 * If an ID comes back as a different kind of vehicle (a restarted simulator), it's treated as a new arrival.
+* Quadplanes mostly call themselves plain planes. The roster calls one a VTOL once it reports a VTOL state (in flight), or once its `Q_ENABLE` parameter is read, which ArduFleet does once for each plane it hears.
 * `STATUS` in the bat (or `ARDUFLEET_STATUS`, or `--status S` for `watch`) sets how often the table prints. 0 turns it off.
-* The roster only listens. It sends nothing to vehicles except the parameter reads and data rates a mission asks for.
+* Otherwise the roster only listens. It sends nothing to vehicles except the parameter reads and data rates a mission asks for.
 
-[FleetView](https://github.com/aerospace-systems-lab/fleetview) runs its own copy of the same roster code, as a separate program on its own connection (ID 253). Running both gives an independent second view: if they disagree about a vehicle, one of the links has a problem.
+### Using the roster in your own program
+[`ardufleet/roster.py`](ardufleet/roster.py) stands alone: it needs only Python and pymavlink, nothing else from ArduFleet, so any program that listens to a MAVLink network can use it (or copy the one file):
+
+```python
+from ardufleet.roster import listen
+
+roster = listen('tcp:127.0.0.1:14553', sysid=253)      # connects, and keeps trying if it can't
+for c in roster.vehicles():
+    print(c.sysid, c.kind, c.mode, c.lat, c.lon, c.alt, c.heading, c.battery, c.age('position'))
+print(roster.table())
+```
+
+Every value keeps its last reading, so check its age before trusting it: `c.age('position')` is the seconds since the last position (`inf` if never), and `c.fresh('position')` says whether that's recent enough. The groups are `any`, `heartbeat`, `position`, `battery`, `gps` and `landed`. `listen()` also takes `forget_s`, `on_event(kind, sysid, text)` to hear about arrivals, departures and changes, and `events_to='roster_events.txt'` to keep them in a small text file (see [Logs](#logs)). The roster itself sends nothing; its connection sends a ground-station heartbeat once a second, and whatever you send with `roster.link.mav.<message>_send(...)`. To feed it from a connection of your own instead, make a `Roster()` and call `roster.feed(msg)` with every message, and `roster.tick()` a few times a second.
+
+[FleetView](https://github.com/aerospace-systems-lab/fleetview) uses this file, running its own roster as a separate program on its own connection (ID 253). Running both gives an independent second view: if they disagree about a vehicle, one of the links has a problem.
 
 ## Commands
 Each one waits until it has finished, or raises an error. Add `wait=False` to carry on at once; you get a task back with `.wait()` and `.done`.
@@ -104,6 +120,18 @@ Each one waits until it has finished, or raises an error. Add `wait=False` to ca
 The menu writes a session log in `logs/`, from launch to quit: every vehicle's state twice a second, arrivals, departures, mode changes and vehicle messages, plus everything from each mission flown. `watch` writes the same kind of log.
 
 Each mission also gets its own folder in `logs/` holding `events.jsonl` (every call, send, retry, ACK, confirmation, mode change, vehicle text and error, plus position, attitude, mode, battery and GPS twice a second) and a copy of the script. Add `--all` to `ardufleet log` to see the state lines, or `--id 20` for one vehicle.
+
+The session or `watch` folder (or, with `ardufleet fly`, the mission folder) also has `roster_events.txt`, a plain-text line for each vehicle joining, being identified, going dormant, waking or being forgotten, and for the router connection going up or down. It isn't a telemetry log and is usually a few hundred bytes to a few KB: safe to ignore, but worth attaching to a bug report. FleetView writes the same file in the same format, so the two independent rosters can be compared:
+
+```
+2026-12-22 14:03:10.512  started     --  own IDs 254, dormant after 10 s, forgotten never
+2026-12-22 14:03:10.519  link        --  connected to router at tcp:127.0.0.1:14555 as ID 254
+2026-12-22 14:03:10.744  joined       1  heard a copter
+2026-12-22 14:03:11.020  joined       3  heard ID 3, not identified yet
+2026-12-22 14:03:11.901  identified   3  a plane
+2026-12-22 14:03:12.130  identified   3  a VTOL (Q_ENABLE is set)
+2026-12-22 14:09:47.302  dormant      1  nothing heard for 10 s, kept on the list
+```
 
 ## Tests
 ```

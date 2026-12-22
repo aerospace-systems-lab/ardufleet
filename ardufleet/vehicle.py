@@ -372,12 +372,15 @@ class Vehicle:
                 raise Refused(f'{self.kind} {self.sysid} refused mode {mode}{self._why(t)}', self.sysid)
         raise NoReply(f'{self.kind} {self.sysid} did not change to {mode} after {RETRIES} tries', self.sysid)
 
-    def _force_mode(self, task, modes, may_refuse=False):
+    def _force_mode(self, task, modes, may_refuse=False, then=()):
         """
         Emergency: repeat until the vehicle's heartbeat shows one of `modes`. Returns the one it took.
         `may_refuse`: give up with an error if the vehicle keeps answering no. Silence never counts as no.
+        `then`: modes the vehicle may move on to by itself (RTL becoming QRTL). Seeing one, other than the
+        mode it started in, means it got there and moved on: asking again would drag it back.
         """
-        self.expected = {self.mode, *modes}
+        self.expected = {self.mode, *modes, *then}
+        moved_on = set(then) - {self.mode}
         t0 = t_mode = t_told = time.monotonic()
         i = n = 0
         while True:
@@ -388,7 +391,7 @@ class Vehicle:
             self._wait(task, lambda: self._mode_refused(t), EMERGENCY_GAP_S)
             # Only believe a heartbeat that's newer than our first message: an older one could be
             # overtaken by something sent just before the emergency
-            if self.tel.t_hb > t0 + 0.2 and self.mode in modes:
+            if self.tel.t_hb > t0 + 0.2 and (self.mode in modes or self.mode in moved_on):
                 self.expected = {self.mode}
                 self.log.event('confirmed', self.sysid, msg=f'mode {self.mode}', attempts=n,
                                seconds=round(time.monotonic() - t0, 1))
@@ -481,7 +484,7 @@ class Vehicle:
         """
         def work(task):
             self.target = None
-            self._force_mode(task, ('RTL',), may_refuse=True)
+            self._force_mode(task, ('RTL',), may_refuse=True, then=self.RTL_BECOMES)
             self.expected = {'RTL'} | self.RTL_BECOMES
             self._until(task, self._is_home, 900, 'get home')
         return self._run('rtl', work, wait, emergency=True, ends_grounded=True)

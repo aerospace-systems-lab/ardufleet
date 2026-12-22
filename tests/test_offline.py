@@ -31,13 +31,14 @@ class FakeVehicle:
         self.out = m.MAVLink(None, srcSystem=sysid, srcComponent=1)
         self.stop = False
         self.quiet = False
-        self.vtol = 3               # hovering
+        self.becomes = {}           # mode -> the mode it switches to by itself, before its next heartbeat
+        self.vtol = 3 if 19 <= mav_type <= 25 else 0     # VTOLs hover; others say undefined, as ArduPilot does
 
     def hear(self, msg):
         msg.pack(self.out)
         with self.fleet._decoder_lock:      # the fake vehicles share one decoder, from several threads
             decoded = self.fleet._decoder.parse_char(msg.get_msgbuf())
-        self.fleet.roster._on_message(decoded)
+        self.fleet.net.roster.feed(decoded)
 
     def tell(self):
         self.hear(m.MAVLink_heartbeat_message(self.type, 3, 81 | (128 if self.armed else 0), self.mode, 4, 3))
@@ -71,7 +72,7 @@ class FakeVehicle:
             return
         ok = mode not in self.refuse
         if mode is not None and ok:
-            self.mode = mode
+            self.mode = self.becomes.get(mode, mode)
         self.hear(m.MAVLink_command_ack_message(cmd, 0 if ok else m.MAV_RESULT_FAILED))
 
     def run(self):
@@ -82,7 +83,7 @@ class FakeVehicle:
 
 
 class FakeLink:
-    def __init__(self, address, sysid, on_message, log, must_connect=True):
+    def __init__(self, address, sysid, on_message, log, must_connect=True, also=None):
         self.address, self.sysid, self.vehicles, self.up = address, sysid, [], True
         self.mav = m.MAVLink(self, srcSystem=sysid, srcComponent=190)
         self.rx = m.MAVLink(None)
@@ -102,7 +103,7 @@ class FakeLink:
 
 class Offline(unittest.TestCase):
     def setUp(self):
-        patch = mock.patch('ardufleet.roster.Link', FakeLink)
+        patch = mock.patch('ardufleet.network.Link', FakeLink)
         patch.start()
         self.addCleanup(patch.stop)
         self.fleet = Fleet(log=Recorder(echo=False))
@@ -118,9 +119,10 @@ class Offline(unittest.TestCase):
         self.addCleanup(setattr, fake, 'stop', True)
         return fake, self.fleet.vehicle(sysid)
 
-    def heard_only(self, sysid, **k):
+    def heard_only(self, sysid, armed=True, **k):
         """A vehicle on the network that the script never asks for"""
         fake = FakeVehicle(self.fleet, sysid, **k)
+        fake.armed = armed
         self.fleet.link.vehicles.append(fake)
         threading.Thread(target=fake.run, daemon=True).start()
         self.addCleanup(setattr, fake, 'stop', True)
@@ -412,6 +414,22 @@ class Offline(unittest.TestCase):
                 fake.armed = False
                 t.wait(5)
 
+    def test_rtl_is_not_repeated_once_the_vehicle_moves_on(self):
+        """A quadplane can go RTL -> QRTL between two heartbeats. Asking for RTL again would drag it back."""
+        fake, v = self.add(170, mav_type=20, mode=15)
+        v.tel.params['Q_RTL_MODE'] = 1
+        fake.becomes = {11: 21}
+        time.sleep(0.3)
+        del fake.sent[:]
+        t = v.rtl(wait=False)
+        time.sleep(2)
+        self.assertEqual(v.mode, 'QRTL')
+        self.assertLessEqual(len(self.modes_sent(fake)), 3)        # not every 0.2 s
+        self.assertIsNone(v.last_error)
+        self.assertFalse(t.done)                                    # still on its way home
+        fake.armed = False
+        t.wait(5)
+
     def test_quadplane_needs_guided_hover(self):
         (fake, v), = self.parked(20)
         for value, message in ((None, "can't read Q_GUIDED_MODE"), (0, 'set Q_GUIDED_MODE to 1')):
@@ -513,7 +531,7 @@ class Offline(unittest.TestCase):
     def test_monitor_survives_a_surprise(self):
         fake, v = self.add()
         with mock.patch.object(self.fleet, '_watch_vehicle', side_effect=RuntimeError('boom')), \
-                mock.patch.object(self.fleet.roster, '_log_state', side_effect=RuntimeError('boom')):
+                mock.patch.object(self.fleet.net, '_log_state', side_effect=RuntimeError('boom')):
             time.sleep(1)
         v.goto(52.002, -4.0, alt=10, wait=False)
         time.sleep(0.3)
@@ -548,7 +566,7 @@ class Offline(unittest.TestCase):
             time.sleep(0.3)
             fake.quiet = True
             time.sleep(1.2)
-            r = self.fleet.roster
+            r = self.fleet.net
             self.assertEqual(r.state_of(30), 'dormant')
             self.assertNotIn(30, r.ids())
             self.assertIn('dormant', r.table())
@@ -558,23 +576,32 @@ class Offline(unittest.TestCase):
 
     def test_roster_forgets_after_n_seconds_but_not_a_vehicle_in_use(self):
         with mock.patch('ardufleet.roster.DORMANT_S', 0.3):
-            self.fleet.roster.forget_s = 0.6
-            idle = self.heard_only(30, mav_type=10)
+            self.fleet.net.roster.forget_s = 0.6
+            idle = self.heard_only(30, mav_type=10, armed=False)
             used = self.add(20)[0]          # add() gets it with fleet.vehicle(), so it's in use
             idle.quiet = used.quiet = True
             time.sleep(1.5)
-            self.assertNotIn(30, self.fleet.roster.heard)
-            self.assertIn(20, self.fleet.roster.heard)
+            self.assertNotIn(30, self.fleet.net.roster)
+            self.assertIn(20, self.fleet.net.roster)
             idle.quiet = False
             time.sleep(0.5)
-            self.assertIn(30, self.fleet.roster.heard)      # back as a new arrival
+            self.assertIn(30, self.fleet.net.roster)        # back as a new arrival
+
+    def test_roster_never_forgets_an_armed_vehicle(self):
+        with mock.patch('ardufleet.roster.DORMANT_S', 0.3):
+            self.fleet.net.roster.forget_s = 0.6
+            fake = self.heard_only(31, mav_type=10)     # armed, and nobody is using it
+            time.sleep(0.3)
+            fake.quiet = True
+            time.sleep(1.2)
+            self.assertEqual(self.fleet.net.state_of(31), 'dormant')
 
     def test_shared_roster_outlives_the_mission(self):
         with tempfile.TemporaryDirectory() as d:
             session, run = Recorder(d, 'session', echo=False), Recorder(d, 'run', echo=False)
-            roster = self.fleet.roster
+            roster = self.fleet.net
             roster.log = session
-            mission = Fleet(log=run, roster=roster)
+            mission = Fleet(log=run, network=roster)
             mission.log.event('script', msg='from the mission')
             session.event('joined', 40, msg='from the roster')
             mission.close()

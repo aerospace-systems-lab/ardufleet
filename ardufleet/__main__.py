@@ -61,16 +61,16 @@ def main():
         return show(a.folder, a.id, a.all)
 
     from .recorder import SESSION_SHOWN, Recorder
-    from .roster import Roster
+    from .network import Network
     forget = _seconds(a.forget, '--forget')
     if a.do == 'list':
-        roster = Roster(a.conn, a.sysid, Recorder(echo=False), forget)
+        net = Network(a.conn, a.sysid, Recorder(echo=False), forget)
         time.sleep(3)
-        print(roster.table())
-        return roster.close()
+        print(net.table())
+        return net.close()
     if a.do == 'watch':
         log = Recorder(a.logs, 'watch', shown=SESSION_SHOWN)
-        roster = Roster(a.conn, a.sysid, log, forget, _seconds(a.status, '--status') or 0, must_connect=False)
+        net = Network(a.conn, a.sysid, log, forget, _seconds(a.status, '--status') or 0, must_connect=False)
         print(f'Watching. Log: {log.path}   Ctrl-C to stop.')
         try:
             while True:
@@ -78,22 +78,22 @@ def main():
         except KeyboardInterrupt:
             print('\nstopped')
         finally:
-            roster.close()
+            net.close()
             log.close()
         return 0
 
     log = Recorder(a.logs, os.path.splitext(os.path.basename(a.script))[0])
-    roster = Roster(a.conn, a.sysid, log, forget)
+    net = Network(a.conn, a.sysid, log, forget)
     try:
-        return fly_script(roster, a.script, a.args, a.yes, a.timeout, a.after, a.logs, log)
+        return fly_script(net, a.script, a.args, a.yes, a.timeout, a.after, a.logs, log)
     finally:
-        roster.close()
+        net.close()
         log.close()
 
 
-def fly_script(roster, script, args, yes=False, timeout=None, after='ask', logs='logs', log=None):
-    """Fly one script on a roster that's already running. Gives the script its own log folder,
-    unless `log` is the roster's own (as with `ardufleet fly`)."""
+def fly_script(net, script, args, yes=False, timeout=None, after='ask', logs='logs', log=None):
+    """Fly one script on a network view that's already running. Gives the script its own log folder,
+    unless `log` is the network's own (as with `ardufleet fly`)."""
     from .fleet import Fleet
     from .recorder import Recorder
     from .runner import fly
@@ -102,11 +102,11 @@ def fly_script(roster, script, args, yes=False, timeout=None, after='ask', logs=
     own = log is None
     if own:
         log = Recorder(logs, os.path.splitext(os.path.basename(script))[0])
-    fleet = Fleet(log=log, roster=roster)
+    fleet = Fleet(log=log, network=net)
     try:
-        if not roster.ids():
+        if not net.ids():
             time.sleep(2)               # just started: give the vehicles a moment to be heard
-        print('\n' + roster.table())
+        print('\n' + net.table())
         if not yes and input(f'\n{script} may arm these. Propellers can start without warning.\n'
                              'Everyone clear? Type FLY to start: ').strip() != 'FLY':
             print('Not started.')
@@ -141,11 +141,11 @@ def menu():
     picked from the list on the same roster.
     """
     from .recorder import SESSION_SHOWN, Recorder, show
-    from .roster import Roster
+    from .network import Network
     os.chdir(HERE)
     forget = _seconds(DEFAULT_FORGET, 'ARDUFLEET_FORGET')
     session = Recorder('logs', 'session', shown=SESSION_SHOWN)
-    roster = Roster(DEFAULT_CONN, 254, session, forget, _seconds(DEFAULT_STATUS, 'ARDUFLEET_STATUS') or 0,
+    net = Network(DEFAULT_CONN, 254, session, forget, _seconds(DEFAULT_STATUS, 'ARDUFLEET_STATUS') or 0,
                     must_connect=False)
     keep = 'kept, tagged dormant' if forget is None else f'dropped after {forget:g} s'
     print(f'=== ArduFleet ===   router {DEFAULT_CONN}   (set CONN in ArduFleet.bat to change)\n'
@@ -154,7 +154,7 @@ def menu():
     try:
         time.sleep(2)
         while True:
-            print('\n' + roster.table())
+            print('\n' + net.table())
             found = missions()
             print('\nMissions:')
             for n, (name, _, doc) in enumerate(found, 1):
@@ -174,7 +174,7 @@ def menu():
             args = input(f'Arguments for {name} (usually vehicle IDs, see "Usage" above), Enter for none: ').split()
             before = set(os.listdir('logs'))
             try:
-                fly_script(roster, path, args)
+                fly_script(net, path, args)
             except ArduFleetError as e:
                 print(f'\nardufleet: {e}')
             except KeyboardInterrupt:
@@ -185,7 +185,7 @@ def menu():
         print('\nstopped')
         return 0
     finally:
-        roster.close()
+        net.close()
         session.close()
         print(f'Session log: {session.path}')
 

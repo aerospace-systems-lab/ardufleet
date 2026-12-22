@@ -15,8 +15,7 @@ from pymavlink import mavutil
 
 from .errors import ArduFleetError, FleetHeld, LinkLost, LostControl, NotReady, VehicleError
 from .recorder import Recorder
-from .roster import WANTED, Roster
-from .roster import family as _family
+from .network import WANTED, Network
 from .vehicle import EKF_CONST_POS, EKF_POS_ABS, KINDS, Vehicle
 
 mav = mavutil.mavlink
@@ -42,9 +41,9 @@ class Limits:
 
 
 class Fleet:
-    def __init__(self, address='tcp:127.0.0.1:16000', sysid=254, log=None, limits=None, roster=None):
+    def __init__(self, address='tcp:127.0.0.1:16000', sysid=254, log=None, limits=None, network=None):
         """
-        One script's view of the vehicles. Give `roster` to share one that is already running (the menu
+        One script's view of the vehicles. Give `network` to share one that is already running (the menu
         keeps one from launch to quit); otherwise the fleet makes its own and closes it at the end.
         """
         self.log = log or Recorder()
@@ -54,33 +53,25 @@ class Fleet:
         self._watch = {}                # sysid -> monitor notes
         self._fault_lock = threading.Lock()
         self._closed = False
-        self._own_roster = roster is None
-        if roster is None:
-            roster = Roster(address, sysid, self.log)
-        elif roster.log is not self.log:
-            roster.log.attach(self.log)     # the session log gets this script's rows, and this log the roster's
-        self.roster = roster
-        self.link = roster.link
-        roster.describe = self._describe
+        self._own_network = network is None
+        if network is None:
+            network = Network(address, sysid, self.log)
+        elif network.log is not self.log:
+            network.log.attach(self.log)    # the session log gets this script's rows, and this log the roster's
+        self.net = network
+        self.link = network.link
+        network.describe = self._describe
         self.log.event('config', address=self.link.address, sysid=self.link.sysid, limits=asdict(self.limits))
         threading.Thread(target=self._monitor, name='monitor', daemon=True).start()
 
     # --- finding vehicles ----------------------------------------------------------------------
-    @property
-    def _heard(self):
-        return self.roster.heard        # sysid -> Telemetry, everything on the network
-
-    @property
-    def _joined(self):
-        return self.roster.joined
-
     @property
     def link_sysid(self):
         return self.link.sysid
 
     def ids(self):
         """System IDs of every vehicle heard in the last 10 seconds"""
-        return self.roster.ids()
+        return self.net.ids()
 
     def vehicle(self, sysid, kind=None, timeout=15):
         """
@@ -90,17 +81,17 @@ class Fleet:
         if sysid in self.vehicles:
             return self.vehicles[sysid]
         end = time.monotonic() + timeout
-        while sysid not in self.ids() or not (self._heard[sysid].t_pos or self._no_position(sysid, kind)):
+        while sysid not in self.ids() or not (self.net.get(sysid).t_pos or self._no_position(sysid, kind)):
             if time.monotonic() > end:
                 if sysid in self.ids():
                     raise NotReady(f'vehicle {sysid} is there but sends no position', sysid)
                 raise NotReady(f'vehicle {sysid} not found. Heard: {self.ids() or "nothing"}', sysid)
-            if sysid in self._heard:
-                self._request(self._heard[sysid], ['GLOBAL_POSITION_INT'])
+            if self.net.get(sysid):
+                self._request(self.net.get(sysid), ['GLOBAL_POSITION_INT'])
             time.sleep(0.5)
-        tel = self._heard[sysid]
+        tel = self.net.get(sysid)
         if kind is None:
-            kind = _family(tel.mav_type)
+            kind = tel.kind
             if kind == 'plane' and (self.param(tel, 'Q_ENABLE') or 0) >= 1:
                 kind = 'vtol'           # most quadplanes call themselves plain planes
         if kind not in KINDS:
@@ -108,22 +99,22 @@ class Fleet:
         for name in {'plane': ['WP_LOITER_RAD'], 'vtol': ['WP_LOITER_RAD', 'Q_GUIDED_MODE', 'Q_RTL_MODE']}.get(kind, []):
             self.param(tel, name)
         v = self.vehicles.setdefault(sysid, KINDS[kind](self, tel))
-        self.roster.in_use.add(sysid)
+        self.net.in_use.add(sysid)
         self.log.event('fleet', sysid, msg=f'using {kind} {sysid}', **{k: tel.params[k] for k in tel.params
                                                                       if k in ('WP_LOITER_RAD', 'Q_GUIDED_MODE', 'Q_RTL_MODE')})
         threading.Thread(target=self._check_failsafe, args=(v,), daemon=True).start()
         return v
 
     def _no_position(self, sysid, kind):
-        kind = kind or _family(self._heard[sysid].mav_type)
+        kind = kind or self.net.get(sysid).kind
         return kind in KINDS and not KINDS[kind].has_position
 
     def param(self, tel, name, tries=3):
         """Read a parameter from the vehicle. None if it doesn't have it."""
-        return self.roster.param(tel, name, tries)
+        return self.net.param(tel, name, tries)
 
     def _request(self, tel, names):
-        self.roster.request(tel, names)
+        self.net.request(tel, names)
 
     def _check_failsafe(self, v):
         """If this computer dies nothing here can help, so say so when the vehicle wouldn't notice"""
@@ -287,11 +278,11 @@ class Fleet:
         if now - self._t_ask >= 5:
             self._t_ask = now
             for v in list(self.vehicles.values()):
-                if now - self._joined.get(v.sysid, 0) < 60:
+                if now - v.tel.first_heard < 60:
                     self._request(v.tel, [n for n in WANTED if n not in v.tel.seen])
 
     def _describe(self, sysid, tel):
-        """The roster's state row for a vehicle this script is using, with its target"""
+        """The state row for a vehicle this script is using, with its target"""
         v = self.vehicles.get(sysid)
         if v is None:
             return None
@@ -361,13 +352,13 @@ class Fleet:
     # --- ending --------------------------------------------------------------------------------
     def close(self):
         self._closed = True
-        if self._own_roster:
-            self.roster.close()
+        if self._own_network:
+            self.net.close()
             return
-        if self.roster.describe == self._describe:
-            self.roster.describe = None
-        self.roster.in_use -= set(self.vehicles)
-        self.roster.log.detach(self.log)
+        if self.net.describe == self._describe:
+            self.net.describe = None
+        self.net.in_use.difference_update(self.vehicles)
+        self.net.log.detach(self.log)
 
     def __enter__(self):
         return self

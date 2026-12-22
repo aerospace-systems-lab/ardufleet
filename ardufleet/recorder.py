@@ -22,9 +22,9 @@ from datetime import datetime, timezone
 # Events also printed on the console (everything goes to the file)
 SHOWN = {'fleet', 'op_start', 'op_done', 'op_error', 'confirmed', 'retry', 'refused', 'mode', 'armed', 'fault',
          'warning', 'text', 'link', 'script', 'joined', 'lost', 'back', 'script_output', 'dormant', 'awake',
-         'forgotten'}
+         'forgotten', 'identified'}
 # Printed while no mission is running: arrivals and departures, not every mode change
-SESSION_SHOWN = {'link', 'joined', 'dormant', 'awake', 'forgotten', 'warning'}
+SESSION_SHOWN = {'link', 'joined', 'identified', 'dormant', 'awake', 'forgotten', 'warning'}
 PRINT_LOCK = threading.Lock()       # one line at a time on the console, from any thread
 
 
